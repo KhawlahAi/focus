@@ -681,13 +681,51 @@ function drawItem(g, s) {
 }
 
 let typing = null, textAt = null;
+
+// Undo history: a copy of the list before every change
+const past = [];
+const remember = () => { past.push(strokes.slice()); if (past.length > 100) past.shift(); };
+
+// Eraser: touching any part of a line removes the whole line
+let erasing = null, erasedSome = false;
+function toLine(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+function touched(s, p) {
+  const reach = 8 / view2.z;
+  if (s.erase) return false;
+  if (s.text !== undefined) {
+    ctx.font = `${s.size}px ${FONT}`;
+    const lines = s.text.split('\n'), [x, y] = s.points[0];
+    const w = Math.max(...lines.map(l => ctx.measureText(l).width));
+    return p[0] > x - reach && p[0] < x + w + reach && p[1] > y - reach && p[1] < y + lines.length * s.size * 1.35 + reach;
+  }
+  const limit = reach + (s.marker ? s.size * 3 : s.size / 2);
+  return s.points.some((q, i) => toLine(p, s.points[Math.max(0, i - 1)], q) <= limit);
+}
+function eraseTo(p) {
+  const from = erasing || p;
+  const steps = Math.max(1, Math.ceil(Math.hypot(p[0] - from[0], p[1] - from[1]) * view2.z / 4));
+  for (let i = 1; i <= steps; i++) {
+    const at = [from[0] + (p[0] - from[0]) * i / steps, from[1] + (p[1] - from[1]) * i / steps];
+    const rest = strokes.filter(s => !touched(s, at));
+    if (rest.length !== strokes.length) {
+      if (!erasedSome) { remember(); erasedSome = true; }
+      strokes = rest;
+      later();
+    }
+  }
+  erasing = p;
+}
 function finishText(keep = true) {
   if (!typing) return;
   const {box, item} = typing;
   typing = null;
   item.text = box.value.replace(/\s+$/, '');
   box.remove();
-  if (keep && item.text) { strokes.push(item); storeBoard(); }
+  if (keep && item.text) { remember(); strokes.push(item); storeBoard(); }
   redraw();
 }
 function startText(e) {
@@ -764,8 +802,9 @@ canvas.addEventListener('pointerdown', e => {
     touches.set(e.pointerId, local(e));
     // A second finger means move/zoom, so drop the line the first one started
     if (touches.size > 1 && stroke && drawId !== null && touches.has(drawId)) {
-      strokes.pop(); stroke = null; drawId = null; redraw();
+      strokes.pop(); past.pop(); stroke = null; drawId = null; redraw();
     }
+    if (touches.size > 1 && erasing) { erasing = null; drawId = null; }
     // With a pen, fingers only move the board
     if (penSeen || tool === 'hand' || touches.size > 1) return;
   }
@@ -777,12 +816,15 @@ canvas.addEventListener('pointerdown', e => {
   if (drawId !== null && e.pointerType !== 'pen') return;
   const erase = tool === 'eraser' || (e.pointerType === 'pen' && (e.buttons & 34) !== 0);
   drawId = e.pointerId;
+  if (erase) { erasedSome = false; erasing = null; eraseTo(point(e)); return; }
+  remember();
   stroke = {color, size: Number($('size').value), erase, marker: !erase && tool === 'marker', points: [point(e)]};
   strokes.push(stroke);
   world();
   if (!stroke.marker) segment(ctx, stroke, 0);
 });
 canvas.addEventListener('pointermove', e => {
+  if (e.pointerId === drawId && erasing) { eraseTo(point(e)); return; }
   if (e.pointerId === drawId) {
     const list = e.getCoalescedEvents?.() || [];
     world();
@@ -817,7 +859,7 @@ const lift = e => {
     if (e.type === 'pointerup' && Math.hypot(now[0] - textAt[0], now[1] - textAt[1]) < 12) startText(e);
     textAt = null;
   }
-  if (e.pointerId === drawId) { drawId = null; stroke = null; storeBoard(); redraw(); }
+  if (e.pointerId === drawId) { drawId = null; stroke = null; erasing = null; storeBoard(); redraw(); }
 };
 canvas.addEventListener('pointerup', lift);
 canvas.addEventListener('pointercancel', lift);
@@ -849,8 +891,8 @@ document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => pick(b.d
   };
   $('colors').append(b);
 });
-$('undo').onclick = () => { strokes.pop(); storeBoard(); redraw(); };
-$('clear').onclick = () => { if (confirm('Clear the whole board?')) { strokes = []; storeBoard(); redraw(); } };
+$('undo').onclick = () => { if (past.length) strokes = past.pop(); else strokes.pop(); storeBoard(); redraw(); };
+$('clear').onclick = () => { if (confirm('Clear the whole board?')) { remember(); strokes = []; storeBoard(); redraw(); } };
 $('home').onclick = () => { Object.assign(view2, {x: 0, y: 0, z: 1}); redraw(); };
 const showTools = on => { $('tools').hidden = !on; $('showTools').hidden = on; };
 $('hideTools').onclick = () => showTools(false);
