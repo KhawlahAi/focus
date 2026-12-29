@@ -97,6 +97,14 @@ a.ic{display:flex;align-items:center;justify-content:center;text-decoration:none
 .tools button[data-tool],.tools .color{width:32px;height:46px;border-radius:10px;margin:0;display:flex;align-items:center;justify-content:center}
 .tools .color.on{outline:0;background:var(--card)!important;box-shadow:inset 0 -3px var(--accent)}
 .typing{position:absolute;background:transparent;border:1px dashed var(--accent);outline:0;resize:none;overflow:hidden;white-space:pre;line-height:1.35;padding:0;font-family:-apple-system,"Segoe UI",Tahoma,sans-serif;user-select:text;-webkit-user-select:text}
+.duration{margin-top:20px;border-top:1px solid var(--line);padding-top:16px;text-align:center}
+.duration h3{font-size:16px;color:var(--mute)}
+.digits{display:flex;justify-content:center;align-items:flex-start;gap:18px;margin-top:6px;direction:ltr}
+.digits b{font-size:52px;color:var(--mute);line-height:80px}
+.digits label{display:grid;gap:8px;color:var(--mute);font-size:14px}
+.digits input{width:120px;height:84px;border:0;border-bottom:3px solid var(--line);background:none;outline:0;text-align:center;font-size:62px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.digits input:focus{border-color:var(--accent)}
+.chip.on{background:var(--btn);color:var(--btnText)}
 [hidden]{display:none!important}
 dialog{margin:auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:24px;padding:22px;width:min(360px,92vw)}
 dialog::backdrop{background:#0008}
@@ -145,7 +153,15 @@ dialog .addbtn{width:100%;margin-top:14px}
       <button class="main" id="startBtn">▶︎ START</button>
       <button class="ic" id="skipBtn" aria-label="Skip"><svg class="i" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7zM18 5v14"/></svg></button>
     </div>
-    <div class="presets" id="presets"></div>
+    <div class="duration" id="presets">
+      <h3>Set duration</h3>
+      <div class="digits">
+        <label><input id="dH" inputmode="numeric" maxlength="2" autocomplete="off"><span>Hours</span></label>
+        <b>:</b>
+        <label><input id="dM" inputmode="numeric" maxlength="3" autocomplete="off"><span>Minutes</span></label>
+      </div>
+      <div class="presets" id="chips"></div>
+    </div>
   </section>
 
   <div class="col">
@@ -210,14 +226,6 @@ dialog .addbtn{width:100%;margin-top:14px}
   <button class="addbtn" id="saveBtn">Save</button>
 </dialog>
 
-<dialog id="custom">
-  <h2>Set time</h2>
-  <label>Hours<input class="field" id="cH" type="number" inputmode="numeric" min="0" max="23"></label>
-  <label>Minutes<input class="field" id="cM" type="number" inputmode="numeric" min="0" max="59"></label>
-  <label>Seconds<input class="field" id="cS" type="number" inputmode="numeric" min="0" max="59"></label>
-  <button class="addbtn" id="cSave">Done</button>
-</dialog>
-
 <dialog id="alarm" class="alarm">
   <div class="big"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M5 3L2 6M19 3l3 3"/></svg></div>
   <h2 id="alarmText">Time's up!</h2>
@@ -271,6 +279,7 @@ function render() {
   $('count').innerHTML = `${done} / ${cfg.goal} &nbsp;` +
     Array.from({length: cfg.goal}, (_, i) => `<i class="dot ${i < done ? 'on' : ''}"></i>`).join('');
   $('presets').hidden = mode !== 'custom';
+  if (mode === 'custom' && !['dH', 'dM'].includes(document.activeElement?.id)) showDuration();
   $('muteBtn').innerHTML = cfg.mute ? ICON.belloff : ICON.bell;
 }
 
@@ -481,12 +490,36 @@ $('muteBtn').onclick = () => {
   render();
 };
 
-[5, 10, 15, 30, 45, 60].forEach(min => {
+[15, 25, 45, 60, 120].forEach(min => {
   const b = document.createElement('button');
   b.className = 'chip';
-  b.textContent = min + ' min';
-  b.onclick = () => { cfg.custom = min * 60; save('cfg', cfg); setMode('custom'); };
-  $('presets').append(b);
+  b.dataset.min = min;
+  b.textContent = min < 60 ? min + 'm' : min / 60 + 'h';
+  b.onclick = () => setDuration(min);
+  $('chips').append(b);
+});
+function setDuration(minutes) {
+  cfg.custom = minutes * 60;
+  save('cfg', cfg);
+  setMode('custom');
+}
+function showDuration() {
+  const minutes = Math.round(cfg.custom / 60);
+  $('dH').value = Math.floor(minutes / 60);
+  $('dM').value = minutes % 60;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', Number(c.dataset.min) === minutes));
+}
+['dH', 'dM'].forEach(id => {
+  $(id).onfocus = () => $(id).select();
+  $(id).oninput = () => {
+    // Accept Arabic digits too, and keep numbers only
+    $(id).value = $(id).value.replace(/[\u0660-\u0669]/g, d => d.charCodeAt(0) - 1632).replace(/\D/g, '');
+  };
+  $(id).onchange = () => {
+    const minutes = num('dH', 0, 23, 0) * 60 + num('dM', 0, 999, 0);
+    if (minutes) setDuration(minutes); else showDuration();
+  };
+  $(id).onkeydown = e => { if (e.key === 'Enter') $(id).blur(); };
 });
 
 function openSettings() {
@@ -497,10 +530,7 @@ function openSettings() {
 $('setBtn').onclick = openSettings;
 $('setTime').onclick = () => {
   if (mode !== 'custom') return openSettings();
-  $('cH').value = Math.floor(cfg.custom / 3600);
-  $('cM').value = Math.floor(cfg.custom % 3600 / 60);
-  $('cS').value = cfg.custom % 60;
-  $('custom').showModal();
+  $('dH').focus();
 };
 const num = (id, min, max, fallback) => {
   const v = parseInt($(id).value, 10);
@@ -531,11 +561,6 @@ $('settings').addEventListener('close', () => {
   stopSound();
   if (endAt) scheduleAlarm((endAt - Date.now()) / 1000);
 });
-$('cSave').onclick = () => {
-  const s = num('cH', 0, 23, 0) * 3600 + num('cM', 0, 59, 0) * 60 + num('cS', 0, 59, 0);
-  if (s > 0) { cfg.custom = s; save('cfg', cfg); setMode('custom'); }
-  $('custom').close();
-};
 $('stopBtn').onclick = () => $('alarm').close();
 $('alarm').addEventListener('close', () => { if (!endAt) stopSound(); });
 
