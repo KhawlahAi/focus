@@ -105,6 +105,10 @@ a.ic{display:flex;align-items:center;justify-content:center;text-decoration:none
 .digits input{width:120px;height:84px;border:0;border-bottom:3px solid var(--line);background:none;outline:0;text-align:center;font-size:62px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
 .digits input:focus{border-color:var(--accent)}
 .chip.on{background:var(--btn);color:var(--btnText)}
+.editing{width:100%;padding:6px 10px}
+li.done .editing{text-decoration:none}
+.grip{touch-action:none;cursor:grab;color:var(--mute);width:24px;height:34px;flex:none}
+li.dragging{background:var(--soft);border-radius:12px}
 [hidden]{display:none!important}
 dialog{margin:auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:24px;padding:22px;width:min(360px,92vw)}
 dialog::backdrop{background:#0008}
@@ -426,7 +430,7 @@ function carryOver() {
 carryOver();
 navigator.storage?.persist?.().catch(() => {});
 function renderTasks() {
-  const items = (tasks[key(selected)] || []).slice().sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+  const items = (tasks[key(selected)] || []).slice();
   $('dayLabel').textContent = selected.toLocaleDateString('en-US', {weekday:'long', day:'numeric', month:'long'});
   $('progress').textContent = items.length ? `✓ ${items.filter(t => t.done).length} / ${items.length}` : '';
   $('list').replaceChildren();
@@ -440,11 +444,15 @@ function renderTasks() {
   items.forEach(task => {
     const li = document.createElement('li');
     li.className = task.done ? 'done' : '';
-    li.innerHTML = '<button class="check" aria-label="Done">✓</button><div class="t"><span></span><small></small></div><button class="del" aria-label="Delete">×</button>';
+    li.dataset.id = task.id;
+    li.innerHTML = '<button class="grip" type="button" aria-label="Drag to reorder"><svg class="i" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" style="stroke-width:3"/></svg></button><button class="check" aria-label="Done">✓</button><div class="t"><span></span><small></small></div><button class="del edit" aria-label="Edit"><svg class="i" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg></button><button class="del remove" aria-label="Delete">×</button>';
+    li.querySelector('.grip').onpointerdown = e => dragTask(e, li);
     li.querySelector('span').textContent = task.text;
     li.querySelector('small').textContent = task.time;
     li.querySelector('.check').onclick = () => { task.done = !task.done; commit(); };
-    li.querySelector('.del').onclick = () => {
+    li.querySelector('.edit').onclick = () => editTask(li, task);
+    li.querySelector('span').ondblclick = () => editTask(li, task);
+    li.querySelector('.remove').onclick = () => {
       tasks[key(selected)] = tasks[key(selected)].filter(t => t.id !== task.id);
       if (!tasks[key(selected)].length) delete tasks[key(selected)];
       commit();
@@ -452,6 +460,55 @@ function renderTasks() {
     $('list').append(li);
   });
   renderCalendar();
+}
+
+function editTask(li, task) {
+  if (li.querySelector('.editing')) return;
+  const input = document.createElement('input');
+  input.className = 'field editing';
+  input.value = task.text;
+  input.maxLength = 120;
+  input.dir = 'auto';
+  input.setAttribute('aria-label', 'Edit task');
+  let closed = false;
+  const close = keep => {
+    if (closed) return;
+    closed = true;
+    const text = input.value.trim();
+    if (keep && text) { task.text = text; save('tasks', tasks); }
+    renderTasks();
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing) close(true);
+    else if (e.key === 'Escape') close(false);
+  };
+  input.onblur = () => close(true);
+  li.querySelector('span').replaceWith(input);
+  input.focus();
+}
+
+// Drag the dots to reorder (mouse, finger or pen)
+function dragTask(e, li) {
+  e.preventDefault();
+  const day = key(selected);
+  li.classList.add('dragging');
+  const move = ev => {
+    // Move the other rows around the dragged one
+    const middle = el => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
+    while (li.previousElementSibling && ev.clientY < middle(li.previousElementSibling)) li.after(li.previousElementSibling);
+    while (li.nextElementSibling && ev.clientY > middle(li.nextElementSibling)) li.before(li.nextElementSibling);
+  };
+  const up = () => {
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', up);
+    removeEventListener('pointercancel', up);
+    const order = [...$('list').children].map(x => x.dataset.id);
+    tasks[day].sort((a, b) => order.indexOf(String(a.id)) - order.indexOf(String(b.id)));
+    commit();
+  };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', up);
+  addEventListener('pointercancel', up);
 }
 
 function commit() { save('tasks', tasks); renderTasks(); }
@@ -587,7 +644,9 @@ $('addForm').onsubmit = e => {
   e.preventDefault();
   const text = $('taskText').value.trim();
   if (!text) return;
-  (tasks[key(selected)] ||= []).push({id: Date.now(), text, time: $('taskTime').value, done: false});
+  const list = (tasks[key(selected)] ||= []), time = $('taskTime').value;
+  const later = time ? list.findIndex(t => t.time > time) : -1;
+  list.splice(later < 0 ? list.length : later, 0, {id: Date.now(), text, time, done: false});
   e.target.reset();
   commit();
 };
