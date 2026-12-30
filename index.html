@@ -109,6 +109,7 @@ a.ic{display:flex;align-items:center;justify-content:center;text-decoration:none
 li.done .editing{text-decoration:none}
 .grip{touch-action:none;cursor:grab;color:var(--mute);width:24px;height:34px;flex:none}
 li.dragging{background:var(--soft);border-radius:12px}
+#removeImage{position:absolute;top:12px;left:50%;transform:translateX(-50%);min-height:38px}
 [hidden]{display:none!important}
 dialog{margin:auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:24px;padding:22px;width:min(360px,92vw)}
 dialog::backdrop{background:#0008}
@@ -201,6 +202,8 @@ dialog .addbtn{width:100%;margin-top:14px}
     <button data-tool="eraser" title="Eraser"><svg class="pen" viewBox="0 0 20 36"><path d="M4 15h12v21H4z" fill="#8a8a8a"/><path class="o" d="M4 9h12v6H4z"/><path d="M4 9V6q0-3 3-3h6q3 0 3 3v3z" fill="#c76bb0"/></svg></button>
     <i></i>
     <button data-tool="text" title="Type"><svg class="i" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></svg></button>
+    <button id="addImage" title="Add image"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg></button>
+    <input type="file" id="imageFile" accept="image/*" hidden>
     <button data-tool="hand" title="Move"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button>
     <input id="size" type="range" min="1" max="12" value="3" aria-label="Pen size">
     <i></i>
@@ -211,6 +214,7 @@ dialog .addbtn{width:100%;margin-top:14px}
     <button id="expand" title="Expand"><svg class="i" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
     <button id="hideTools" title="Hide toolbar"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
+  <button class="addbtn" id="removeImage" hidden>Delete image</button>
   <button class="show" id="showTools" title="Show toolbar" hidden><svg class="pen" viewBox="0 0 20 36"><path class="o" d="M4 36V17h12v19"/><path d="M4 17h12V36H4z" fill="currentColor"/><path class="o" d="M4 17L8 6h4l4 11z"/><path d="M8 6q2-6 4 0z" fill="currentColor"/></svg></button>
 </section>
 
@@ -732,7 +736,11 @@ function tail(g, s) {
 }
 function drawItem(g, s) {
   g.globalCompositeOperation = 'source-over';
-  if (s.text !== undefined) {
+  if (s.image) {
+    const img = picture(s.image);
+    g.globalCompositeOperation = 'destination-over';
+    if (img.complete && img.naturalWidth) g.drawImage(img, s.points[0][0], s.points[0][1], s.w, s.h);
+  } else if (s.text !== undefined) {
     g.fillStyle = paint(s);
     g.font = `${s.size}px ${FONT}`;
     g.textBaseline = 'middle';
@@ -766,6 +774,63 @@ function drawItem(g, s) {
 
 let typing = null, textAt = null;
 
+// Images: paste, pick or drop. They sit under the ink, so you can write and erase on top
+const pictures = new Map();
+let picked = null, grab = null;
+function picture(src) {
+  if (!pictures.has(src)) {
+    const img = new Image();
+    img.onload = () => redraw();
+    img.src = src;
+    pictures.set(src, img);
+  }
+  return pictures.get(src);
+}
+function select(item) {
+  picked = item;
+  $('removeImage').hidden = !item;
+  redraw();
+}
+const imageAt = p => strokes.filter(s => s.image).reverse().find(s => {
+  const [x, y] = s.points[0];
+  return p[0] >= x && p[0] <= x + s.w && p[1] >= y && p[1] <= y + s.h;
+});
+function addImage(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  const url = URL.createObjectURL(file), img = new Image();
+  img.onerror = () => { URL.revokeObjectURL(url); alert('This image could not be opened.'); };
+  img.onload = () => {
+    // Shrink large photos so they fit in the browser's storage
+    const k = Math.min(1, 1200 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * k);
+    c.height = Math.round(img.height * k);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    const fit = Math.min(1, canvas.clientWidth * 0.6 / c.width, canvas.clientHeight * 0.6 / c.height);
+    const w = c.width * fit / view2.z, h = c.height * fit / view2.z;
+    const x = (canvas.clientWidth / 2 - view2.x) / view2.z - w / 2;
+    const y = (canvas.clientHeight / 2 - view2.y) / view2.z - h / 2;
+    const item = {image: c.toDataURL('image/jpeg', 0.82), w, h, points: [[x, y, 0.5]]};
+    remember();
+    strokes.push(item);
+    storeBoard();
+    pick('hand');
+    select(item);
+  };
+  img.src = url;
+}
+function removePicked() {
+  if (!picked) return;
+  remember();
+  strokes = strokes.filter(s => s !== picked);
+  storeBoard();
+  select(null);
+}
+
 // Undo history: a copy of the list before every change
 const past = [];
 const remember = () => { past.push(strokes.slice()); if (past.length > 100) past.shift(); };
@@ -779,7 +844,7 @@ function toLine(p, a, b) {
 }
 function touched(s, p) {
   const reach = 8 / view2.z;
-  if (s.erase) return false;
+  if (s.erase || s.image) return false;
   if (s.text !== undefined) {
     ctx.font = `${s.size}px ${FONT}`;
     const lines = s.text.split('\n'), [x, y] = s.points[0];
@@ -848,7 +913,18 @@ function redraw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   world();
-  strokes.forEach(s => drawItem(ctx, s));
+  strokes.filter(s => !s.image).forEach(s => drawItem(ctx, s));
+  strokes.filter(s => s.image).reverse().forEach(s => drawItem(ctx, s));
+  if (picked && strokes.includes(picked)) {
+    const [x, y] = picked.points[0];
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = ctx.fillStyle = '#6b8556';
+    ctx.lineWidth = 2 / view2.z;
+    ctx.strokeRect(x, y, picked.w, picked.h);
+    ctx.beginPath();
+    ctx.arc(x + picked.w, y + picked.h, 9 / view2.z, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 const later = () => { if (!queued) { queued = true; requestAnimationFrame(redraw); } };
 new ResizeObserver(() => {
@@ -882,6 +958,14 @@ canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId);
   if (e.pointerType === 'pen') penSeen = true;
   if (tool === 'text' && !touches.size) { textAt = local(e); return; }
+  if (tool === 'hand' && !touches.size && !grab && e.button === 0) {
+    const p = point(e);
+    const corner = picked && strokes.includes(picked) &&
+      Math.hypot(p[0] - picked.points[0][0] - picked.w, p[1] - picked.points[0][1] - picked.h) < 24 / view2.z;
+    const item = corner ? picked : imageAt(p);
+    select(item || null);
+    if (item) { grab = {id: e.pointerId, from: p, item, start: item, resize: corner, moved: false}; return; }
+  }
   if (e.pointerType === 'touch') {
     touches.set(e.pointerId, local(e));
     // A second finger means move/zoom, so drop the line the first one started
@@ -908,6 +992,21 @@ canvas.addEventListener('pointerdown', e => {
   if (!stroke.marker) segment(ctx, stroke, 0);
 });
 canvas.addEventListener('pointermove', e => {
+  if (grab && e.pointerId === grab.id) {
+    const p = point(e), {from, start, resize} = grab;
+    const dx = p[0] - from[0], dy = p[1] - from[1];
+    if (!grab.moved && Math.hypot(dx, dy) < 2) return;
+    if (!grab.moved) { remember(); grab.moved = true; }
+    const next = {...start};
+    if (resize) {
+      next.w = Math.max(40, start.w + dx);
+      next.h = next.w * start.h / start.w;
+    } else next.points = [[start.points[0][0] + dx, start.points[0][1] + dy, 0.5]];
+    strokes[strokes.indexOf(grab.item)] = next;
+    grab.item = picked = next;
+    later();
+    return;
+  }
   if (e.pointerId === drawId && erasing) { eraseTo(point(e)); return; }
   if (e.pointerId === drawId) {
     const list = e.getCoalescedEvents?.() || [];
@@ -937,6 +1036,7 @@ canvas.addEventListener('pointermove', e => {
   later();
 });
 const lift = e => {
+  if (grab && e.pointerId === grab.id) { if (grab.moved) storeBoard(); grab = null; return; }
   touches.delete(e.pointerId);
   if (textAt) {
     const now = local(e);
@@ -958,6 +1058,7 @@ canvas.addEventListener('wheel', e => {
 
 function pick(t) {
   tool = t;
+  if (t !== 'hand' && picked) select(null);
   document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   canvas.style.cursor = t === 'hand' ? 'grab' : t === 'text' ? 'text' : '';
   document.querySelectorAll('.color').forEach(x => x.classList.toggle('on', t === 'text' || t === 'pen' ? x.dataset.c === color : false));
@@ -975,8 +1076,8 @@ document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => pick(b.d
   };
   $('colors').append(b);
 });
-$('undo').onclick = () => { if (past.length) strokes = past.pop(); else strokes.pop(); storeBoard(); redraw(); };
-$('clear').onclick = () => { if (confirm('Clear the whole board?')) { remember(); strokes = []; storeBoard(); redraw(); } };
+$('undo').onclick = () => { if (past.length) strokes = past.pop(); else strokes.pop(); storeBoard(); select(null); };
+$('clear').onclick = () => { if (confirm('Clear the whole board?')) { remember(); strokes = []; storeBoard(); select(null); } };
 $('home').onclick = () => { Object.assign(view2, {x: 0, y: 0, z: 1}); redraw(); };
 const showTools = on => { $('tools').hidden = !on; $('showTools').hidden = on; };
 $('hideTools').onclick = () => showTools(false);
@@ -994,8 +1095,25 @@ function showView(board) {
 }
 $('boardBtn').onclick = () => showView(true);
 $('homeTab').onclick = () => showView(false);
+$('addImage').onclick = () => $('imageFile').click();
+$('imageFile').onchange = e => { addImage(e.target.files[0]); e.target.value = ''; };
+$('removeImage').onclick = removePicked;
+document.addEventListener('paste', e => {
+  if ($('boardBox').hidden) return;
+  const item = [...e.clipboardData.items].find(i => i.type.startsWith('image/'));
+  if (item) { e.preventDefault(); addImage(item.getAsFile()); }
+});
+document.addEventListener('keydown', e => {
+  if (picked && !$('boardBox').hidden && (e.key === 'Delete' || e.key === 'Backspace') && !e.target.closest('input, textarea')) {
+    e.preventDefault();
+    removePicked();
+  }
+});
+$('boardBox').ondragover = e => e.preventDefault();
+$('boardBox').ondrop = e => { e.preventDefault(); addImage(e.dataTransfer.files[0]); };
 $('png').onclick = () => {
   const all = strokes.filter(s => !s.erase).flatMap(s => {
+    if (s.image) return [s.points[0], [s.points[0][0] + s.w, s.points[0][1] + s.h]];
     if (s.text === undefined) return s.points;
     ctx.font = `${s.size}px ${FONT}`;
     const lines = s.text.split('\n'), [x0, y0] = s.points[0];
@@ -1011,7 +1129,8 @@ $('png').onclick = () => {
   ink.height = out.height = Math.ceil(h * k);
   const g = ink.getContext('2d');
   g.setTransform(k, 0, 0, k, -x * k, -y * k);
-  strokes.forEach(s => drawItem(g, s));
+  strokes.filter(s => !s.image).forEach(s => drawItem(g, s));
+  strokes.filter(s => s.image).reverse().forEach(s => drawItem(g, s));
   const o = out.getContext('2d');
   o.fillStyle = getComputedStyle($('boardBox')).backgroundColor;
   o.fillRect(0, 0, out.width, out.height);
